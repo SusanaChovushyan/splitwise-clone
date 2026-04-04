@@ -21,10 +21,18 @@ const groupSchema = new mongoose.Schema(
 
 const GroupMember = require("./groupMember.mongo.model");
 
-// CASCADE: deleting a group removes all rows in group_members for that group.
+// CASCADE: memberships, expenses, logs, balances for this group.
 groupSchema.post("findOneAndDelete", async function (doc) {
   if (!doc?._id) return;
   await GroupMember.deleteMany({ groupId: doc._id });
+  const Expense = require("./expense.mongo.model");
+  const ActivityLog = require("./activityLog.mongo.model");
+  const GroupBalance = require("./groupBalance.mongo.model");
+  const Settlement = require("./settlement.mongo.model");
+  await Expense.deleteMany({ groupId: doc._id });
+  await ActivityLog.deleteMany({ groupId: doc._id });
+  await GroupBalance.deleteMany({ groupId: doc._id });
+  await Settlement.deleteMany({ groupId: doc._id });
 });
 
 module.exports = mongoose.model("Group", groupSchema, "groups");

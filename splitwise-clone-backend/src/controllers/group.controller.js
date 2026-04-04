@@ -19,7 +19,12 @@ const isMemberId = (memberId, userId) => {
 };
 
 async function getMemberUserIdsForGroup(groupId) {
-  const rows = await GroupMemberMongo.find({ groupId }).select("userId").lean();
+  const rows = await GroupMemberMongo.find({
+    groupId,
+    status: { $ne: "left" },
+  })
+    .select("userId")
+    .lean();
   return rows.map((r) => r.userId);
 }
 
@@ -78,9 +83,9 @@ async function formatGroupDetail(g) {
   };
 }
 
-// POST /api/groups
+// POST /api/groups — body: { name, members?: string[] }
 const createNewGroup = async (req, res) => {
-  const { name } = req.body;
+  const { name, members: memberBody = [] } = req.body;
   const userId = req.user.id;
 
   if (!name) {
@@ -88,11 +93,30 @@ const createNewGroup = async (req, res) => {
   }
 
   if (isMongoReady()) {
+    const extra = Array.isArray(memberBody) ? memberBody.map(String) : [];
+    const idSet = new Set([String(userId), ...extra]);
+    const memberIds = [...idSet];
+
+    for (const mid of memberIds) {
+      const exists = await UserMongo.exists({ _id: mid });
+      if (!exists) {
+        return res.status(400).json({ message: `User not found: ${mid}` });
+      }
+    }
+
     const group = await GroupMongo.create({
       name: String(name).trim(),
       createdBy: userId,
     });
-    await GroupMemberMongo.create({ groupId: group._id, userId });
+
+    for (const mid of memberIds) {
+      await GroupMemberMongo.findOneAndUpdate(
+        { groupId: group._id, userId: mid },
+        { $set: { status: "active" } },
+        { upsert: true, new: true }
+      );
+    }
+
     return res.status(201).json(await formatGroupDoc(group.toObject()));
   }
 
@@ -113,7 +137,12 @@ const list = async (req, res) => {
   const userId = req.user.id;
 
   if (isMongoReady()) {
-    const links = await GroupMemberMongo.find({ userId }).select("groupId").lean();
+    const links = await GroupMemberMongo.find({
+      userId,
+      status: { $ne: "left" },
+    })
+      .select("groupId")
+      .lean();
     const groupIds = links.map((l) => l.groupId);
     const groups = await GroupMongo.find({ _id: { $in: groupIds } }).lean();
     const out = [];
@@ -139,9 +168,16 @@ const getById = async (req, res) => {
   if (isMongoReady()) {
     const group = await GroupMongo.findById(id).lean();
     if (!group) return res.status(404).json({ message: "Group not found" });
-    const member = await GroupMemberMongo.exists({ groupId: id, userId });
-    if (!member) return res.status(403).json({ message: "Forbidden" });
-    return res.json({ group: await formatGroupDetail(group) });
+    const mrow = await GroupMemberMongo.findOne({
+      groupId: id,
+      userId,
+    }).lean();
+    if (!mrow) return res.status(403).json({ message: "Forbidden" });
+    const membershipStatus = mrow.status === "left" ? "left" : "active";
+    return res.json({
+      group: await formatGroupDetail(group),
+      membershipStatus,
+    });
   }
 
   const group = findGroupById(id);
@@ -171,17 +207,26 @@ const addMember = async (req, res) => {
     const group = await GroupMongo.findById(groupId).lean();
     if (!group) return res.status(404).json({ message: "Group not found" });
 
-    const actorMember = await GroupMemberMongo.exists({ groupId, userId: actorId });
+    const actorMember = await GroupMemberMongo.exists({
+      groupId,
+      userId: actorId,
+      status: { $ne: "left" },
+    });
     if (!actorMember) return res.status(403).json({ message: "Forbidden" });
 
-    try {
-      await GroupMemberMongo.create({ groupId, userId: targetUserId });
-    } catch (err) {
-      if (err && err.code === 11000) {
-        return res.status(400).json({ message: "User is already a member" });
-      }
-      throw err;
+    const existing = await GroupMemberMongo.findOne({
+      groupId,
+      userId: targetUserId,
+    }).lean();
+    if (existing && existing.status === "active") {
+      return res.status(400).json({ message: "User is already an active member" });
     }
+
+    await GroupMemberMongo.findOneAndUpdate(
+      { groupId, userId: targetUserId },
+      { $set: { status: "active" } },
+      { upsert: true, new: true }
+    );
 
     return res.status(200).json(await formatGroupDoc(group));
   }
@@ -210,10 +255,17 @@ const removeMember = async (req, res) => {
     const group = await GroupMongo.findById(groupId).lean();
     if (!group) return res.status(404).json({ message: "Group not found" });
 
-    const actorMember = await GroupMemberMongo.exists({ groupId, userId: actorId });
+    const actorMember = await GroupMemberMongo.exists({
+      groupId,
+      userId: actorId,
+      status: { $ne: "left" },
+    });
     if (!actorMember) return res.status(403).json({ message: "Forbidden" });
 
-    await GroupMemberMongo.deleteOne({ groupId, userId: memberId });
+    await GroupMemberMongo.updateOne(
+      { groupId, userId: memberId },
+      { $set: { status: "left" } }
+    );
 
     return res.status(200).json(await formatGroupDoc(group));
   }
@@ -238,7 +290,11 @@ const deleteGroupById = async (req, res) => {
     const group = await GroupMongo.findById(id).lean();
     if (!group) return res.status(404).json({ message: "Group not found" });
 
-    const actorMember = await GroupMemberMongo.exists({ groupId: id, userId: actorId });
+    const actorMember = await GroupMemberMongo.exists({
+      groupId: id,
+      userId: actorId,
+      status: { $ne: "left" },
+    });
     if (!actorMember) return res.status(403).json({ message: "Forbidden" });
 
     await GroupMongo.findByIdAndDelete(id);
@@ -256,12 +312,94 @@ const deleteGroupById = async (req, res) => {
   return res.json({ message: "Group deleted" });
 };
 
+// PUT /api/groups/:id/members — body: { userIds: string[] }
+const putMembers = async (req, res) => {
+  const groupId = req.params.id;
+  const actorId = req.user.id;
+  const raw = req.body.userIds ?? req.body.members;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return res.status(400).json({ message: "userIds array is required" });
+  }
+
+  if (!isMongoReady()) {
+    return res.status(503).json({ message: "Database unavailable" });
+  }
+
+  const group = await GroupMongo.findById(groupId).lean();
+  if (!group) return res.status(404).json({ message: "Group not found" });
+
+  const actorMember = await GroupMemberMongo.exists({
+    groupId,
+    userId: actorId,
+    status: { $ne: "left" },
+  });
+  if (!actorMember) return res.status(403).json({ message: "Forbidden" });
+
+  const seen = new Set();
+  const userIds = [];
+  for (const x of raw.map(String)) {
+    if (!seen.has(x)) {
+      seen.add(x);
+      userIds.push(x);
+    }
+  }
+
+  for (const uid of userIds) {
+    const exists = await UserMongo.exists({ _id: uid });
+    if (!exists) {
+      return res.status(400).json({ message: `User not found: ${uid}` });
+    }
+    const row = await GroupMemberMongo.findOne({ groupId, userId: uid }).lean();
+    if (row && row.status === "active") {
+      continue;
+    }
+    await GroupMemberMongo.findOneAndUpdate(
+      { groupId, userId: uid },
+      { $set: { status: "active" } },
+      { upsert: true, new: true }
+    );
+  }
+
+  return res.status(200).json(await formatGroupDoc(group));
+};
+
+// POST /api/groups/:id/leave — current user leaves (inactive)
+const leaveGroup = async (req, res) => {
+  const groupId = req.params.id;
+  const userId = req.user.id;
+
+  if (!isMongoReady()) {
+    return res.status(503).json({ message: "Database unavailable" });
+  }
+
+  const group = await GroupMongo.findById(groupId).lean();
+  if (!group) return res.status(404).json({ message: "Group not found" });
+
+  const m = await GroupMemberMongo.findOne({
+    groupId,
+    userId,
+    status: { $ne: "left" },
+  }).lean();
+  if (!m) {
+    return res.status(403).json({ message: "Forbidden" });
+  }
+
+  await GroupMemberMongo.updateOne(
+    { groupId, userId },
+    { $set: { status: "left" } }
+  );
+
+  return res.status(200).json({ ok: true, left: true });
+};
+
 module.exports = {
   createNewGroup,
   list,
   getMyGroups,
   getById,
   addMember,
+  putMembers,
+  leaveGroup,
   removeMember,
   deleteGroupById,
 };

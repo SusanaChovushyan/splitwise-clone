@@ -19,6 +19,12 @@ const groupMemberSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    status: {
+      type: String,
+      enum: ["active", "left"],
+      default: "active",
+      index: true,
+    },
   },
   { timestamps: true }
 );

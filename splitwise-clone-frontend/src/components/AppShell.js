@@ -1,5 +1,6 @@
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import NotificationsList from "./notifications/NotificationsList";
 
 export default function AppShell() {
   const { user, logout } = useAuth();
@@ -45,14 +46,19 @@ export default function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="border-b border-slate-200 bg-white px-6 py-4">
-          <div className="mx-auto flex max-w-4xl items-center justify-between">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-4">
             <h1 className="text-lg font-semibold text-slate-800">{title}</h1>
-            <Link
-              to="/dashboard"
-              className="text-sm font-medium text-[#1CC29F] hover:underline"
-            >
-              My groups
-            </Link>
+            <div className="flex items-center gap-3">
+              {user?.id != null && (
+                <NotificationsList userId={String(user.id)} />
+              )}
+              <Link
+                to="/dashboard"
+                className="text-sm font-medium text-[#1CC29F] hover:underline"
+              >
+                My groups
+              </Link>
+            </div>
           </div>
         </header>
         <div className="flex-1 overflow-auto p-6">

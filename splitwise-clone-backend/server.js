@@ -9,6 +9,10 @@ const apiRoutes = require("./src/routes");
 const authRoutes = require("./src/routes/auth.routes");
 const groupRoutes = require("./src/routes/group.routes");
 const userRoutes = require("./src/routes/user.routes");
+const expenseRoutes = require("./src/routes/expense.routes");
+const settlementRoutes = require("./src/routes/settlement.routes");
+const activityRoutes = require("./src/routes/activity.routes");
+const notificationRoutes = require("./src/routes/notification.routes");
 const { connectDB, getMongoStatus } = require("./src/config/db");
 
 const app = express();
@@ -23,6 +27,10 @@ app.get("/", (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/groups", groupRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/expenses", expenseRoutes);
+app.use("/api/settlements", settlementRoutes);
+app.use("/api/activity", activityRoutes);
+app.use("/api/notifications", notificationRoutes);
 app.use("/api", apiRoutes);
 
 

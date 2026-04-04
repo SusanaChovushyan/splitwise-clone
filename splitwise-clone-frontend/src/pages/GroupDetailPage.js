@@ -1,23 +1,31 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { groupsApi } from "../services/api";
 import { useAuth } from "../context/AuthContext";
+import BalanceSummary from "../components/balance/BalanceSummary";
+import ActivityLogList from "../components/activity/ActivityLogList";
+import GroupFinanceSection from "../components/expenses/GroupFinanceSection";
+import SettlementForm from "../components/settlements/SettlementForm";
 
 export default function GroupDetailPage() {
   const { groupId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
   const [group, setGroup] = useState(null);
+  const [membershipStatus, setMembershipStatus] = useState("active");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [busy, setBusy] = useState(false);
+  const [finVersion, setFinVersion] = useState(0);
 
   const load = useCallback(async () => {
     setError("");
     try {
       const data = await api(`/api/groups/${groupId}`);
       setGroup(data.group);
+      setMembershipStatus(data.membershipStatus ?? "active");
     } catch (e) {
       if (e.status === 403 || e.status === 404) {
         setError(e.message || "Group not found");
@@ -51,6 +59,7 @@ export default function GroupDetailPage() {
       });
       setInviteEmail("");
       await load();
+      setFinVersion((v) => v + 1);
     } catch (e) {
       setError(e.message || "Could not add member");
     } finally {
@@ -67,8 +76,24 @@ export default function GroupDetailPage() {
         method: "DELETE",
       });
       await load();
+      setFinVersion((v) => v + 1);
     } catch (e) {
       setError(e.message || "Could not remove");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const leaveGroup = async () => {
+    if (!window.confirm("Leave this group? You won’t be able to add expenses."))
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      await groupsApi.leave(groupId);
+      navigate("/dashboard");
+    } catch (e) {
+      setError(e.message || "Could not leave group");
     } finally {
       setBusy(false);
     }
@@ -106,6 +131,7 @@ export default function GroupDetailPage() {
 
   const members = group?.members ?? [];
   const myId = user?.id != null ? String(user.id) : "";
+  const readOnly = membershipStatus === "left";
 
   return (
     <div className="space-y-8">
@@ -119,14 +145,26 @@ export default function GroupDetailPage() {
           </Link>
           <h2 className="mt-2 text-2xl font-bold text-slate-900">{group?.name}</h2>
         </div>
-        <button
-          type="button"
-          onClick={deleteGroup}
-          disabled={busy}
-          className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 disabled:opacity-50"
-        >
-          Delete group
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={leaveGroup}
+              disabled={busy}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Leave group
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={deleteGroup}
+            disabled={busy}
+            className="rounded-lg border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 disabled:opacity-50"
+          >
+            Delete group
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -135,6 +173,43 @@ export default function GroupDetailPage() {
         </p>
       )}
 
+      <BalanceSummary
+        groupId={groupId}
+        currentUserId={myId}
+        refreshKey={finVersion}
+      />
+
+      {!readOnly && (
+        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h3 className="text-base font-semibold text-slate-900">
+            Record settlement
+          </h3>
+          <p className="mt-1 text-sm text-slate-500">
+            Log a payment you made toward a balance in this group.
+          </p>
+          <div className="mt-4">
+            <SettlementForm
+              groupId={groupId}
+              members={members}
+              currentUserId={myId}
+              onSuccess={() => setFinVersion((v) => v + 1)}
+            />
+          </div>
+        </section>
+      )}
+
+      <GroupFinanceSection
+        groupId={groupId}
+        members={members}
+        currentUserId={myId}
+        finVersion={finVersion}
+        readOnly={readOnly}
+        onFinancesChanged={() => setFinVersion((v) => v + 1)}
+      />
+
+      <ActivityLogList groupId={groupId} refreshKey={finVersion} />
+
+      {!readOnly && (
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <h3 className="text-base font-semibold text-slate-900">Add people</h3>
         <p className="mt-1 text-sm text-slate-500">
@@ -157,6 +232,7 @@ export default function GroupDetailPage() {
           </button>
         </form>
       </section>
+      )}
 
       <section>
         <h3 className="mb-3 text-base font-semibold text-slate-900">Members</h3>
@@ -189,6 +265,7 @@ export default function GroupDetailPage() {
                       <div className="text-xs text-slate-500">{m.email}</div>
                     )}
                   </div>
+                  {!readOnly && (
                   <button
                     type="button"
                     disabled={busy}
@@ -197,6 +274,7 @@ export default function GroupDetailPage() {
                   >
                     Remove
                   </button>
+                  )}
                 </li>
               );
             })
